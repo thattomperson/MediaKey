@@ -19,7 +19,7 @@
           swiftpm2nixHelpers = swiftix.lib.swiftpm2nixHelpers { inherit pkgs; };
 
           version = "0.1.0";
-          bundleId = "com.thattomperson.MuteKey";
+          bundleId = "com.thattomperson.MediaKey";
 
           swift = swiftix.packages.${system}.swift-6_3;
           sdkRoot = "${pkgs.apple-sdk_26}/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk";
@@ -43,104 +43,32 @@
           '';
 
           default = mkSwiftPackage {
-            pname = "mutekey";
+            pname = "mediakey";
             inherit version;
             src = ./.;
             swift = swiftix.packages.${system}.swift-6_3;
             swiftpmGenerated = swiftpm2nixHelpers ./nix;
-            executableName = "MuteKey";
+            executableName = "MediaKey";
 
             buildInputs = [
               pkgs.libiconv
             ];
 
             appleSdk = pkgs.apple-sdk_26;
-
-            # KeyboardShortcuts' Recorder.swift ends with three `#Preview` blocks
-            # for Xcode canvas previews. The `#Preview` macro is backed by the
-            # closed-source `PreviewsMacros` plugin that ships only inside Xcode,
-            # so the swiftix (open-source swift.org) toolchain can't expand it and
-            # the build fails. These previews are dev-only and have no runtime
-            # effect, so strip them from the (made-mutable) checkout before build.
-            postConfigure = ''
-              swiftpmMakeMutable KeyboardShortcuts
-              ks=.build/checkouts/KeyboardShortcuts/Sources/KeyboardShortcuts
-
-              # Strip three `#Preview` blocks from Recorder.swift — the #Preview
-              # macro needs Xcode's closed-source PreviewsMacros plugin, which the
-              # swiftix (swift.org) toolchain can't expand, so the build fails.
-              f="$ks/Recorder.swift"
-              awk '/^#Preview \{/{skip=1; next} skip && /^\}/{skip=0; next} !skip{print}' "$f" > "$f.tmp"
-              mv "$f.tmp" "$f"
-
-              # Redirect KeyboardShortcuts' only Bundle.module use (a localized
-              # string lookup in Utilities.swift) to a resilient bundle that
-              # checks Contents/Resources first. SwiftPM's generated Bundle.module
-              # accessor hardcodes the .app ROOT and fatalErrors if absent — which
-              # forces a root-level resource bundle that breaks codesign. Patching
-              # the generated accessor doesn't stick (SwiftPM regenerates it each
-              # build), so patch this real source file instead. The custom lookup
-              # never fatalErrors: worst case it falls back to .main and
-              # NSLocalizedString returns the key (English).
-              u="$ks/Utilities.swift"
-              sed -i.bak 's|bundle: \.module|bundle: keyboardShortcutsBundle|' "$u"
-              rm -f "$u.bak"
-              cat >> "$u" <<'SWIFT'
-
-              // Injected by MuteKey's flake: locate the resource bundle without
-              // the fatalError-on-miss behavior of the generated Bundle.module.
-              let keyboardShortcutsBundle: Bundle = {
-                  let name = "KeyboardShortcuts_KeyboardShortcuts.bundle"
-                  let candidates = [
-                      Bundle.main.resourceURL,           // .app Contents/Resources
-                      Bundle.main.bundleURL,             // next to a plain binary
-                  ].compactMap { $0?.appendingPathComponent(name) }
-                  for url in candidates {
-                      if let bundle = Bundle(path: url.path) { return bundle }
-                  }
-                  return .main
-              }()
-              SWIFT
-            '';
-
-
-            # mkSwiftPackage's installPhase copies only the executable. SwiftPM
-            # builds dependency resources (e.g. KeyboardShortcuts' localization
-            # bundle) as sibling `*.bundle` directories next to the binary, and
-            # `Bundle.module` looks for them there at runtime. Copy them across
-            # so the app finds its resources when launched from $out/bin.
-            postInstall = ''
-              for bundle in .build/release/*.bundle; do
-                [ -e "$bundle" ] && cp -r "$bundle" $out/bin/
-              done
-            '';
           };
 
           # Assemble a macOS .app bundle from the plain executable + resources.
           #
-          # Everything lives under the standard Contents/Resources so the bundle
-          # root stays clean and `codesign` is happy:
-          #  - Our sounds → Contents/Resources, loaded via Bundle.main.
-          #  - KeyboardShortcuts' resource bundle → Contents/Resources too; its
-          #    accessor was patched in preBuild to look in Bundle.main.resourceURL
-          #    rather than the .app root.
-          # LSUIElement=true keeps it a menu-bar-only (accessory) app.
-          app = pkgs.runCommand "MuteKey.app" { } ''
-            app=$out/Applications/MuteKey.app
+          # LSUIElement=true keeps it a menu-bar-only (accessory) app. The
+          # com.apple.security.automation.apple-events entitlement plus
+          # NSAppleEventsUsageDescription are required so the app can send Apple
+          # Events (via ScriptingBridge) to control Music and Spotify.
+          app = pkgs.runCommand "MediaKey.app" { } ''
+            app=$out/Applications/MediaKey.app
             mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
-            cp ${default}/bin/MuteKey "$app/Contents/MacOS/MuteKey"
-            chmod +w "$app/Contents/MacOS/MuteKey"
-
-            # Our bundled sounds → Contents/Resources (Bundle.main location).
-            if [ -d "${default}/bin/MuteKey_MuteKey.bundle" ]; then
-              cp ${default}/bin/MuteKey_MuteKey.bundle/*.wav "$app/Contents/Resources/"
-            fi
-
-            # Dependency resource bundles → Contents/Resources (patched path).
-            for b in ${default}/bin/KeyboardShortcuts_*.bundle; do
-              [ -e "$b" ] && cp -R "$b" "$app/Contents/Resources/$(basename "$b")"
-            done
+            cp ${default}/bin/MediaKey "$app/Contents/MacOS/MediaKey"
+            chmod +w "$app/Contents/MacOS/MediaKey"
 
             # App icon — built reproducibly by the `icon` derivation.
             cp ${icon}/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
@@ -149,28 +77,38 @@
             <?xml version="1.0" encoding="UTF-8"?>
             <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
             <plist version="1.0"><dict>
-              <key>CFBundleExecutable</key><string>MuteKey</string>
+              <key>CFBundleExecutable</key><string>MediaKey</string>
               <key>CFBundleIdentifier</key><string>${bundleId}</string>
-              <key>CFBundleName</key><string>MuteKey</string>
-              <key>CFBundleDisplayName</key><string>MuteKey</string>
+              <key>CFBundleName</key><string>MediaKey</string>
+              <key>CFBundleDisplayName</key><string>MediaKey</string>
               <key>CFBundleShortVersionString</key><string>${version}</string>
               <key>CFBundleVersion</key><string>${version}</string>
               <key>CFBundlePackageType</key><string>APPL</string>
               <key>CFBundleIconFile</key><string>AppIcon</string>
               <key>LSMinimumSystemVersion</key><string>26.0</string>
               <key>LSUIElement</key><true/>
+              <key>NSAppleEventsUsageDescription</key><string>MediaKey controls Apple Music and Spotify (play, pause, next, previous) in response to your keyboard's media keys.</string>
+            </dict></plist>
+            PLIST
+
+            cat > "$app/Contents/MediaKey.entitlements" <<PLIST
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+            <plist version="1.0"><dict>
+              <key>com.apple.security.automation.apple-events</key><true/>
             </dict></plist>
             PLIST
 
             # Note: the .app is left UNSIGNED. Codesigning needs Apple's
             # codesign_allocate, which isn't available in the nix sandbox, so sign
-            # outside the build after copying it out of the store, e.g.:
-            #   cp -R result/Applications/MuteKey.app /Applications/
-            #   chmod -R u+w /Applications/MuteKey.app
-            #   codesign --force --deep --sign - /Applications/MuteKey.app
-            # Ad-hoc signing is enough to run locally. (codesign --verify will
-            # warn about the root-level KeyboardShortcuts bundle — see layout note
-            # above — which blocks notarization but not local launch.)
+            # (with the entitlements above) outside the build after copying it out
+            # of the store, e.g.:
+            #   cp -R result/Applications/MediaKey.app /Applications/
+            #   chmod -R u+w /Applications/MediaKey.app
+            #   codesign --force --deep --sign - \
+            #     --entitlements /Applications/MediaKey.app/Contents/MediaKey.entitlements \
+            #     /Applications/MediaKey.app
+            # Ad-hoc signing is enough to run locally.
           '';
         }
       );

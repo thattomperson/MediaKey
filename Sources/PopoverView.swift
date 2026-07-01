@@ -1,77 +1,43 @@
-import KeyboardShortcuts
 import ServiceManagement
 import SwiftUI
 
 @MainActor
 final class PopoverModel: ObservableObject {
-    @Published var muted: Bool = false
-    @Published var devices: [InputDevice] = []
-    @Published var targetMode: TargetMode = .followDefault
-    @Published var targetUID: String? = nil
+    @Published var priority: MediaKeysPriority = Settings.priority
+    @Published var pauseState: PauseState = Settings.pauseState
+    @Published var hideFromMenuBar: Bool = Settings.hideFromMenuBar
     @Published var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled)
 
-    private var observers: [NSObjectProtocol] = []
-
-    init() {
-        refreshFromSettings()
-        refreshDevices()
-        muted = AudioController.shared.currentMuted()
-
-        let nc = NotificationCenter.default
-        observers.append(
-            nc.addObserver(forName: .muteStateChanged, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.muted = AudioController.shared.currentMuted() }
-            })
-        observers.append(
-            nc.addObserver(forName: .inputDevicesChanged, object: nil, queue: .main) {
-                [weak self] _ in
-                Task { @MainActor in
-                    self?.refreshDevices()
-                    self?.refreshFromSettings()
-                }
-            })
-    }
-
-    isolated deinit {
-        observers.forEach { NotificationCenter.default.removeObserver($0) }
-    }
-
-    func refreshDevices() {
-        devices = AudioController.shared.listInputDevices()
-    }
-
     func refreshFromSettings() {
-        targetMode = Settings.targetMode
-        targetUID = Settings.targetDeviceUID
+        priority = Settings.priority
+        pauseState = Settings.pauseState
+        hideFromMenuBar = Settings.hideFromMenuBar
         launchAtLogin = (SMAppService.mainApp.status == .enabled)
     }
 
-    func toggleMute() {
-        AudioController.shared.toggle()
+    func setPriority(_ value: MediaKeysPriority) {
+        Settings.priority = value
+        priority = value
     }
 
-    func selectFollowDefault() {
-        Settings.targetMode = .followDefault
-        Settings.targetDeviceUID = nil
-        AudioController.shared.installMuteListenerForCurrentTarget()
-        refreshFromSettings()
-        muted = AudioController.shared.currentMuted()
+    func setPauseState(_ value: PauseState) {
+        // Toggle off if re-selecting the already-active option.
+        let next = (pauseState == value) ? .none : value
+        Settings.pauseState = next
+        pauseState = next
+        if next == .paused {
+            MediaKeyController.shared.stopEventSession()
+        } else {
+            MediaKeyController.shared.startEventSession()
+        }
     }
 
-    func selectAllDevices() {
-        Settings.targetMode = .allDevices
-        Settings.targetDeviceUID = nil
-        AudioController.shared.installMuteListenerForCurrentTarget()
-        refreshFromSettings()
-        muted = AudioController.shared.currentMuted()
-    }
-
-    func selectDevice(_ uid: String) {
-        Settings.targetMode = .specificDevice
-        Settings.targetDeviceUID = uid
-        AudioController.shared.installMuteListenerForCurrentTarget()
-        refreshFromSettings()
-        muted = AudioController.shared.currentMuted()
+    func setHideFromMenuBar(_ value: Bool) {
+        Settings.hideFromMenuBar = value
+        hideFromMenuBar = value
+        if value, !launchAtLogin {
+            setLaunchAtLogin(true)
+        }
     }
 
     func setLaunchAtLogin(_ value: Bool) {
@@ -79,104 +45,221 @@ final class PopoverModel: ObservableObject {
         do {
             if value { try svc.register() } else { try svc.unregister() }
         } catch {
-            NSLog("muteapp: launch-at-login toggle failed: \(error)")
+            NSLog("MediaKey: launch-at-login toggle failed: \(error)")
         }
         launchAtLogin = (svc.status == .enabled)
     }
-}
-
-// MARK: - Shared constants
-
-/// The two semantic accent colors and the one external URL that used to live in
-/// Theme. Everything else is now system-driven (Liquid Glass + .primary/.secondary),
-/// so it adapts to light/dark and vibrancy automatically.
-enum Accent {
-    static func tint(muted: Bool) -> Color { muted ? .red : .green }
-    static let releasesURL = URL(string: "https://github.com/thattomperson/MuteKey/releases")!
 }
 
 // MARK: - Root
 
 struct PopoverView: View {
     @StateObject var model = PopoverModel()
+    @StateObject var player = MediaPlayerController.shared
 
     var body: some View {
         GlassEffectContainer(spacing: 12) {
             VStack(spacing: 14) {
-                MicGlyph(muted: model.muted)
-                    .padding(.top, 8)
+                NowPlayingCard(nowPlaying: player.nowPlaying)
 
-                VStack(spacing: 2) {
-                    Text(model.muted ? "Muted" : "Live")
-                        .font(.title3.bold())
-                        .foregroundStyle(Accent.tint(muted: model.muted))
-                    Text(model.muted ? "Microphone is muted" : "Microphone is active")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                MuteButton(muted: model.muted) { model.toggleMute() }
-
-                SectionHeader("INPUT DEVICE")
-                DeviceList(model: model)
-
-                SectionHeader("SETTINGS")
-                SettingsRows(model: model)
-
-                Footer()
-                    .padding(.top, 4)
+                SettingsPanel(model: model)
             }
             .padding(16)
         }
         .frame(width: 320)
         .fixedSize(horizontal: false, vertical: true)
+        .onAppear {
+            model.refreshFromSettings()
+            player.startForegroundPolling()
+        }
+        .onDisappear {
+            player.stopForegroundPolling()
+        }
+    }
+}
+
+// MARK: - Now playing
+
+private struct NowPlayingCard: View {
+    let nowPlaying: NowPlaying?
+
+    var body: some View {
+        Card {
+            if let nowPlaying {
+                VStack(spacing: 10) {
+                    Artwork(image: nowPlaying.artwork)
+
+                    VStack(spacing: 2) {
+                        Text(nowPlaying.title.isEmpty ? "Unknown Title" : nowPlaying.title)
+                            .font(.system(size: 14, weight: .semibold))
+                            .lineLimit(1)
+                        Text(subtitle(for: nowPlaying))
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+
+                    ProgressBar(position: nowPlaying.position, duration: nowPlaying.duration)
+
+                    TransportControls(isPlaying: nowPlaying.isPlaying)
+                }
+                .padding(14)
+            } else {
+                VStack(spacing: 6) {
+                    Image(systemName: "music.note")
+                        .font(.system(size: 28))
+                        .foregroundStyle(.tertiary)
+                    Text("Nothing playing")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 24)
+                .frame(maxWidth: .infinity)
+            }
+        }
+    }
+
+    private func subtitle(for nowPlaying: NowPlaying) -> String {
+        [nowPlaying.artist, nowPlaying.album].filter { !$0.isEmpty }.joined(separator: " — ")
+    }
+}
+
+private struct Artwork: View {
+    let image: NSImage?
+    var body: some View {
+        Group {
+            if let image {
+                Image(nsImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            } else {
+                Rectangle()
+                    .fill(.quaternary)
+                    .overlay {
+                        Image(systemName: "music.note")
+                            .font(.system(size: 24))
+                            .foregroundStyle(.tertiary)
+                    }
+            }
+        }
+        .frame(width: 96, height: 96)
+        .clipShape(.rect(cornerRadius: 10))
+    }
+}
+
+private struct ProgressBar: View {
+    let position: Double
+    let duration: Double
+
+    var body: some View {
+        VStack(spacing: 4) {
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.quaternary)
+                    Capsule()
+                        .fill(.primary.opacity(0.6))
+                        .frame(width: geo.size.width * fraction)
+                }
+            }
+            .frame(height: 4)
+
+            HStack {
+                Text(timeString(position))
+                Spacer()
+                Text(timeString(duration))
+            }
+            .font(.system(size: 10))
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    private var fraction: CGFloat {
+        guard duration > 0 else { return 0 }
+        return CGFloat(min(max(position / duration, 0), 1))
+    }
+
+    private func timeString(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "0:00" }
+        let total = Int(seconds)
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+}
+
+private struct TransportControls: View {
+    let isPlaying: Bool
+
+    var body: some View {
+        HStack(spacing: 28) {
+            Button {
+                MediaPlayerController.shared.previous()
+            } label: {
+                Image(systemName: "backward.fill")
+            }
+            Button {
+                MediaPlayerController.shared.playPause()
+            } label: {
+                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 20))
+            }
+            Button {
+                MediaPlayerController.shared.next()
+            } label: {
+                Image(systemName: "forward.fill")
+            }
+        }
+        .font(.system(size: 15))
+        .foregroundStyle(.primary)
+        .buttonStyle(.plain)
+        .padding(.top, 2)
+    }
+}
+
+// MARK: - Settings panel
+
+/// Groups the prioritize/forwarding/settings sections and the footer behind a
+/// cog button, collapsed by default so the popover leads with now-playing.
+private struct SettingsPanel: View {
+    @ObservedObject var model: PopoverModel
+    @State private var isExpanded = false
+
+    var body: some View {
+        VStack(spacing: 14) {
+            HStack {
+                Spacer()
+                Button {
+                    withAnimation(.easeInOut(duration: 0.22)) {
+                        isExpanded.toggle()
+                    }
+                } label: {
+                    Image(systemName: "gearshape.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(isExpanded ? .primary : .secondary)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if isExpanded {
+                VStack(spacing: 14) {
+                    SectionHeader("PRIORITIZE")
+                    PriorityRows(model: model)
+
+                    SectionHeader("FORWARDING")
+                    PauseRows(model: model)
+
+                    SectionHeader("SETTINGS")
+                    GeneralRows(model: model)
+
+                    Footer()
+                        .padding(.top, 4)
+                }
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .clipped()
     }
 }
 
 // MARK: - Subviews
-
-private struct MicGlyph: View {
-    let muted: Bool
-    var body: some View {
-        let tint = Accent.tint(muted: muted)
-        Image(systemName: muted ? "mic.slash.fill" : "mic.fill")
-            .font(.system(size: 30, weight: .semibold))
-            .foregroundStyle(tint)
-            .frame(width: 76, height: 76)
-            .glassEffect(.regular.tint(tint.opacity(0.25)), in: .circle)
-            .animation(.easeInOut(duration: 0.18), value: muted)
-    }
-}
-
-private struct MuteButton: View {
-    let muted: Bool
-    let action: () -> Void
-    var body: some View {
-        let tint = Accent.tint(muted: muted)
-        Button(action: action) {
-            HStack {
-                Image(systemName: muted ? "mic.fill" : "mic.slash.fill")
-                Text(muted ? "Unmute" : "Mute")
-                    .font(.system(size: 14, weight: .semibold))
-                Spacer()
-                if let s = KeyboardShortcuts.getShortcut(for: .toggleMute) {
-                    Text(s.description)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            // Vivid colored text/icon over a subtle glass tint, matching the
-            // MicGlyph treatment instead of a solid saturated fill.
-            .foregroundStyle(tint)
-            .padding(.vertical, 12)
-            .padding(.horizontal, 16)
-            .frame(maxWidth: .infinity)
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.tint(tint.opacity(0.25)), in: .capsule)
-    }
-}
 
 private struct SectionHeader: View {
     let title: String
@@ -203,51 +286,83 @@ private struct Card<Content: View>: View {
     }
 }
 
-private struct DeviceList: View {
+private struct PriorityRows: View {
     @ObservedObject var model: PopoverModel
     var body: some View {
         Card {
-            DeviceRow(
-                icon: "dot.radiowaves.left.and.right",
-                name: "Follow current default",
-                selected: model.targetMode == .followDefault
-            ) { model.selectFollowDefault() }
+            SelectableRow(
+                icon: "shuffle",
+                title: "Send events to both players",
+                selected: model.priority == .none
+            ) { model.setPriority(.none) }
 
             Divider()
-            DeviceRow(
-                icon: "mic.and.signal.meter",
-                name: "All devices",
-                selected: model.targetMode == .allDevices
-            ) { model.selectAllDevices() }
+            SelectableRow(
+                icon: "music.note",
+                title: "Prioritize Apple Music",
+                selected: model.priority == .music
+            ) { model.setPriority(.music) }
 
-            ForEach(model.devices, id: \.uid) { dev in
-                Divider()
-                DeviceRow(
-                    icon: deviceIcon(name: dev.name),
-                    name: dev.name,
-                    selected: model.targetMode == .specificDevice && model.targetUID == dev.uid
-                ) { model.selectDevice(dev.uid) }
-            }
+            Divider()
+            SelectableRow(
+                icon: "music.note.list",
+                title: "Prioritize Spotify",
+                selected: model.priority == .spotify
+            ) { model.setPriority(.spotify) }
         }
-    }
-
-    private func deviceIcon(name: String) -> String {
-        let lc = name.lowercased()
-        if lc.contains("airpod") || lc.contains("headphone") || lc.contains("headset")
-            || lc.contains("beats")
-        {
-            return "headphones"
-        }
-        if lc.contains("macbook") || lc.contains("imac") || lc.contains("built") {
-            return "laptopcomputer"
-        }
-        return "mic"
     }
 }
 
-private struct DeviceRow: View {
+private struct PauseRows: View {
+    @ObservedObject var model: PopoverModel
+    var body: some View {
+        Card {
+            SelectableRow(
+                icon: "pause.circle",
+                title: "Pause forwarding",
+                selected: model.pauseState == .paused
+            ) { model.setPauseState(.paused) }
+
+            Divider()
+            SelectableRow(
+                icon: "pause.circle.fill",
+                title: "Pause if no player is running",
+                selected: model.pauseState == .automatic
+            ) { model.setPauseState(.automatic) }
+        }
+    }
+}
+
+private struct GeneralRows: View {
+    @ObservedObject var model: PopoverModel
+    var body: some View {
+        Card {
+            ToggleRow(
+                icon: "power",
+                title: "Launch at Login",
+                isOn: Binding(
+                    get: { model.launchAtLogin },
+                    set: { model.setLaunchAtLogin($0) }
+                )
+            )
+
+            Divider()
+
+            ToggleRow(
+                icon: "eye.slash",
+                title: "Hide from menu bar",
+                isOn: Binding(
+                    get: { model.hideFromMenuBar },
+                    set: { model.setHideFromMenuBar($0) }
+                )
+            )
+        }
+    }
+}
+
+private struct SelectableRow: View {
     let icon: String
-    let name: String
+    let title: String
     let selected: Bool
     let action: () -> Void
     var body: some View {
@@ -256,7 +371,7 @@ private struct DeviceRow: View {
                 Image(systemName: icon)
                     .frame(width: 18)
                     .foregroundStyle(.secondary)
-                Text(name)
+                Text(title)
                     .font(.system(size: 13))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
@@ -272,69 +387,6 @@ private struct DeviceRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-}
-
-private struct SettingsRows: View {
-    @ObservedObject var model: PopoverModel
-    @AppStorage(Settings.Key.hudEnabled) private var hudEnabled = true
-    @AppStorage(Settings.Key.soundEnabled) private var soundEnabled = false
-    @AppStorage(Settings.Key.soundVolume) private var soundVolume = 1.0
-    var body: some View {
-        Card {
-            ShortcutRow(icon: "command", title: "Hotkey", name: .toggleMute)
-
-            Divider()
-
-            ShortcutRow(icon: "mic.badge.plus", title: "Push to talk", name: .pushToTalk)
-
-            Divider()
-
-            // Bound straight to UserDefaults via @AppStorage; HUDController reads
-            // the same `hudEnabled` key, so no model plumbing is needed.
-            ToggleRow(
-                icon: "rectangle.center.inset.filled",
-                title: "Show on-screen HUD",
-                isOn: $hudEnabled
-            )
-
-            Divider()
-
-            // SoundController reads the same `soundEnabled` key when it plays.
-            ToggleRow(
-                icon: "speaker.wave.2.fill",
-                title: "Play sound effects",
-                isOn: $soundEnabled
-            )
-
-            // Volume only applies when sounds are on, so only show it then.
-            if soundEnabled {
-                VStack(spacing: 0) {
-                    Divider()
-                    SliderRow(
-                        icon: "speaker.wave.3.fill",
-                        value: $soundVolume,
-                        range: 0...1
-                    )
-                }
-                .transition(.move(edge: .top).combined(with: .opacity))
-            }
-
-            Divider()
-
-            ToggleRow(
-                icon: "power",
-                title: "Launch at Login",
-                isOn: Binding(
-                    get: { model.launchAtLogin },
-                    set: { model.setLaunchAtLogin($0) }
-                )
-            )
-        }
-        // Clip so the volume row slides out from under its divider rather than
-        // overlapping neighboring rows during the transition.
-        .clipShape(.rect(cornerRadius: 12))
-        .animation(.easeInOut(duration: 0.22), value: soundEnabled)
     }
 }
 
@@ -361,52 +413,13 @@ private struct ToggleRow: View {
     }
 }
 
-/// A row with a leading icon and a slider, for continuous settings like volume.
-private struct SliderRow: View {
-    let icon: String
-    @Binding var value: Double
-    let range: ClosedRange<Double>
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: icon)
-                .frame(width: 18)
-                .foregroundStyle(.secondary)
-            Slider(value: $value, in: range)
-                .controlSize(.small)
-        }
-        .padding(.vertical, 6)
-        .padding(.horizontal, 12)
-    }
-}
-
-/// A row pairing a label with a global-shortcut recorder. An unassigned
-/// push-to-talk recorder simply leaves the mode disabled.
-private struct ShortcutRow: View {
-    let icon: String
-    let title: String
-    let name: KeyboardShortcuts.Name
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: icon)
-                .frame(width: 18)
-                .foregroundStyle(.secondary)
-            Text(title)
-                .font(.system(size: 13))
-                .foregroundStyle(.primary)
-            Spacer()
-            KeyboardShortcuts.Recorder(for: name)
-                .controlSize(.small)
-        }
-        .padding(.vertical, 4)
-        .padding(.horizontal, 12)
-    }
-}
-
 private struct Footer: View {
+    static let releasesURL = URL(string: "https://github.com/thattomperson/MediaKey/releases")!
+
     var body: some View {
         HStack {
             Button {
-                NSWorkspace.shared.open(Accent.releasesURL)
+                NSWorkspace.shared.open(Self.releasesURL)
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "arrow.down.circle")

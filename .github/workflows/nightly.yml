@@ -1,6 +1,6 @@
 name: Nightly
 
-# Build, ad-hoc sign, and publish MuteKey.app on every push to main.
+# Build, ad-hoc sign, and publish MediaKey.app on every push to main.
 on:
   push:
     branches: [main]
@@ -40,20 +40,23 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf dist && mkdir dist
-          cp -R result/Applications/MuteKey.app dist/MuteKey.app
-          chmod -R u+w dist/MuteKey.app
+          cp -R result/Applications/MediaKey.app dist/MediaKey.app
+          chmod -R u+w dist/MediaKey.app
           # Ad-hoc signature (no secrets). Developer ID + notarization would go
-          # here later for distribution without Gatekeeper warnings.
-          codesign --force --deep --sign - dist/MuteKey.app
+          # here later for distribution without Gatekeeper warnings. The
+          # entitlements grant Apple Events access, needed to control Music/Spotify.
+          codesign --force --deep --sign - \
+            --entitlements dist/MediaKey.app/Contents/MediaKey.entitlements \
+            dist/MediaKey.app
           # Fail the build if the bundle isn't structurally valid — guards the
           # Contents/Resources layout that keeps codesign happy.
-          codesign --verify --strict --verbose dist/MuteKey.app
+          codesign --verify --strict --verbose dist/MediaKey.app
 
       - name: Zip
         run: |
           set -euo pipefail
           cd dist
-          ditto -c -k --keepParent MuteKey.app MuteKey.app.zip
+          ditto -c -k --keepParent MediaKey.app MediaKey.app.zip
 
       - name: Publish nightly release
         env:
@@ -63,8 +66,8 @@ jobs:
           # Roll the `nightly` prerelease: recreate the tag at this commit and
           # replace its single asset.
           gh release delete nightly --cleanup-tag --yes || true
-          gh release create nightly dist/MuteKey.app.zip \
+          gh release create nightly dist/MediaKey.app.zip \
             --prerelease \
             --title "Nightly" \
             --target "$GITHUB_SHA" \
-            --notes "Automated ad-hoc-signed build of MuteKey.app from ${GITHUB_SHA:0:7}. Unsigned for distribution — Gatekeeper will warn; right-click → Open, or run: xattr -dr com.apple.quarantine MuteKey.app"
+            --notes "Automated ad-hoc-signed build of MediaKey.app from ${GITHUB_SHA:0:7}. Unsigned for distribution — Gatekeeper will warn; right-click → Open, or run: xattr -dr com.apple.quarantine MediaKey.app"

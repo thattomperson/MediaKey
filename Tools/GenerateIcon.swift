@@ -1,8 +1,7 @@
-// Renders the MuteKey app icon (muted MicGlyph look) to a square PNG.
+// Renders the MediaKey app icon to a square PNG.
 //
-// This mirrors PopoverView's MicGlyph in its muted state — a red mic.slash on a
-// soft red field — but as a static drawing, because MicGlyph's `.glassEffect`
-// is a live GPU material that ImageRenderer can't rasterize.
+// A static drawing rather than a live view, because a `.glassEffect` GPU
+// material can't be rasterized by ImageRenderer.
 //
 // Usage: GenerateIcon <size> <output.png>
 // The `icon` flake package renders each size and packs them into AppIcon.icns
@@ -14,8 +13,7 @@ import AppKit
 private struct IconView: View {
     let size: CGFloat
     var body: some View {
-        // Matches Accent.tint(muted:) == .red, as a gradient for some depth.
-        let red = Color(red: 0.95, green: 0.27, blue: 0.27)
+        let blue = Color(red: 0.20, green: 0.47, blue: 0.95)
         // macOS 26 frames every .icns in its own rounded-rect plate regardless,
         // so we draw a matching rounded-rect plate (~22.4% radius ≈ the macOS
         // squircle) — it reads as intentional inside the system frame rather
@@ -24,11 +22,11 @@ private struct IconView: View {
             RoundedRectangle(cornerRadius: size * 0.224, style: .continuous)
                 .fill(
                     LinearGradient(
-                        colors: [red.opacity(0.95), red.opacity(0.70)],
+                        colors: [blue.opacity(0.95), blue.opacity(0.70)],
                         startPoint: .topLeading, endPoint: .bottomTrailing
                     )
                 )
-            Image(systemName: "mic.slash.fill")
+            Image(systemName: "playpause.fill")
                 .font(.system(size: size * 0.46, weight: .semibold))
                 .foregroundStyle(.white)
         }
