@@ -7,6 +7,7 @@ final class PopoverModel: ObservableObject {
     @Published var pauseState: PauseState = Settings.pauseState
     @Published var hideFromMenuBar: Bool = Settings.hideFromMenuBar
     @Published var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled)
+    @Published var settingsExpanded = false
 
     func refreshFromSettings() {
         priority = Settings.priority
@@ -60,7 +61,11 @@ struct PopoverView: View {
     var body: some View {
         GlassEffectContainer(spacing: 12) {
             VStack(spacing: 14) {
-                NowPlayingCard(nowPlaying: player.nowPlaying)
+                ZStack(alignment: .bottomTrailing) {
+                    NowPlayingCard(nowPlaying: player.nowPlaying)
+                    SettingsCogButton(isExpanded: $model.settingsExpanded)
+                        .offset(x: 6, y: 6)
+                }
 
                 SettingsPanel(model: model)
             }
@@ -216,46 +221,49 @@ private struct TransportControls: View {
 
 // MARK: - Settings panel
 
-/// Groups the prioritize/forwarding/settings sections and the footer behind a
-/// cog button, collapsed by default so the popover leads with now-playing.
-private struct SettingsPanel: View {
-    @ObservedObject var model: PopoverModel
-    @State private var isExpanded = false
+/// The cog that shows/hides `SettingsPanel`, overlaid on `NowPlayingCard`'s
+/// corner so it doesn't reserve its own row.
+private struct SettingsCogButton: View {
+    @Binding var isExpanded: Bool
 
     var body: some View {
-        VStack(spacing: 14) {
-            HStack {
-                Spacer()
-                Button {
-                    withAnimation(.easeInOut(duration: 0.22)) {
-                        isExpanded.toggle()
-                    }
-                } label: {
-                    Image(systemName: "gearshape.fill")
-                        .font(.system(size: 13))
-                        .foregroundStyle(isExpanded ? .primary : .secondary)
-                }
-                .buttonStyle(.plain)
+        Button {
+            withAnimation(.easeInOut(duration: 0.22)) {
+                isExpanded.toggle()
             }
-
-            if isExpanded {
-                VStack(spacing: 14) {
-                    SectionHeader("PRIORITIZE")
-                    PriorityRows(model: model)
-
-                    SectionHeader("FORWARDING")
-                    PauseRows(model: model)
-
-                    SectionHeader("SETTINGS")
-                    GeneralRows(model: model)
-
-                    Footer()
-                        .padding(.top, 4)
-                }
-                .transition(.move(edge: .top).combined(with: .opacity))
-            }
+        } label: {
+            Image(systemName: "gearshape.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(isExpanded ? .primary : .secondary)
+                .frame(width: 22, height: 22)
+                .glassEffect(in: .circle)
         }
-        .clipped()
+        .buttonStyle(.plain)
+    }
+}
+
+/// Groups the prioritize/forwarding/settings sections and the footer,
+/// collapsed by default so the popover leads with now-playing.
+private struct SettingsPanel: View {
+    @ObservedObject var model: PopoverModel
+
+    var body: some View {
+        if model.settingsExpanded {
+            VStack(spacing: 14) {
+                SectionHeader("PRIORITIZE")
+                PriorityRows(model: model)
+
+                SectionHeader("FORWARDING")
+                PauseRows(model: model)
+
+                SectionHeader("SETTINGS")
+                GeneralRows(model: model)
+
+                Footer()
+                    .padding(.top, 4)
+            }
+            .transition(.move(edge: .top).combined(with: .opacity))
+        }
     }
 }
 
